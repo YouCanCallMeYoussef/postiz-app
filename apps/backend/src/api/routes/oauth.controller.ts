@@ -39,6 +39,8 @@ export class OAuthController {
   ) {}
 
   // Dynamic Client Registration (RFC 7591), used by MCP clients like Claude
+  @UseGuards(ThrottlerRealIpGuard)
+  @Throttle({ default: { limit: 10, ttl: 3600000 } })
   @Post('/register')
   @HttpCode(201)
   async register(@Body() body: RegisterClientDto) {

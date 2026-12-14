@@ -18,6 +18,12 @@ import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
 
 @Injectable()
 export class AuthService {
+  // A valid bcrypt hash (computed once) to compare against when the email is
+  // unknown, so login timing does not reveal whether an account exists.
+  private static readonly DUMMY_HASH = AuthChecker.hashPassword(
+    makeSecureId(32)
+  );
+
   constructor(
     private _userService: UsersService,
     private _organizationService: OrganizationService,
@@ -93,7 +99,15 @@ export class AuthService {
         return obj;
       }
 
-      if (!user || !AuthChecker.comparePassword(body.password, user.password)) {
+      // Constant-time w.r.t. account existence: when the email is unknown, run a
+      // bcrypt compare against a fixed dummy hash anyway, so a login for a real
+      // account and one for a non-existent account take the same time. Otherwise
+      // the latency gap enumerates valid emails (CWE-208).
+      if (!user) {
+        AuthChecker.comparePassword(body.password, AuthService.DUMMY_HASH);
+        throw new Error('Invalid user name or password');
+      }
+      if (!AuthChecker.comparePassword(body.password, user.password)) {
         throw new Error('Invalid user name or password');
       }
 
@@ -377,21 +391,18 @@ export class AuthService {
   async resendActivationEmail(email: string) {
     const user = await this._userService.getUserByEmail(email);
 
-    if (!user) {
-      throw new Error('User not found');
+    // Send only when there is an unactivated account, but never tell the caller
+    // which case applied: distinct 'User not found' / 'already activated'
+    // responses let anyone enumerate registered emails (CWE-204).
+    if (user && !user.activated) {
+      const jwt = await this.jwt(user);
+
+      await this._emailService.sendEmailSync(
+        user.email,
+        'Activate your account',
+        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+      );
     }
-
-    if (user.activated) {
-      throw new Error('Account is already activated');
-    }
-
-    const jwt = await this.jwt(user);
-
-    await this._emailService.sendEmailSync(
-      user.email,
-      'Activate your account',
-      `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
-    );
 
     return true;
   }
